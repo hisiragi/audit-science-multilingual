@@ -1,0 +1,46 @@
+name: Refresh Audit Science mirror
+on:
+  schedule:
+    - cron: '3-59/10 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - 'pages/**'
+      - 'src/**'
+      - 'scripts/refresh-pages.mjs'
+      - '.github/workflows/refresh-pages.yml'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: audit-science-pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/configure-pages@v5
+      - name: Read and sanitize public metadata
+        run: node scripts/refresh-pages.mjs
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site-build
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy refreshed snapshot
+        id: deployment
+        uses: actions/deploy-pages@v4

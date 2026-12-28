@@ -18,7 +18,7 @@ function banner(l){
  const [title,shown,count,search,updated,source]=messages[l]??messages.ja;
  const aside=document.createElement('aside');aside.className='notice';
  const strong=document.createElement('strong');strong.textContent=title;aside.append(strong);
- const p=document.createElement('p');p.textContent=shown+' '+snapshot.findings.length+' '+count+' · '+updated+': '+(snapshot.updated_at??'—');aside.append(p);
+ const p=document.createElement('p');p.textContent=shown+' '+snapshot.findings.length+(snapshot.mirror?.source_total?' / '+snapshot.mirror.source_total:'')+' '+count+' · '+updated+': '+(snapshot.updated_at??'—');aside.append(p);
  const a=document.createElement('a');a.href='https://audit.science/#findings';a.textContent=source+' ↗';a.target='_blank';a.rel='noopener noreferrer';aside.append(a);
  return aside
 }
@@ -31,8 +31,9 @@ async function render() {
  document.head.querySelectorAll('style').forEach(x=>x.remove());for(const style of doc.head.querySelectorAll('style'))document.head.append(style.cloneNode(true));
  document.body.replaceChildren(...doc.body.childNodes);
  const main=document.querySelector('main');main?.prepend(banner(lang));
+ const id=route.match(/\/finding\/(\d+)/)?.[1];if(id){const row=snapshot.findings.find(r=>String(r.id)===id);if(row?.retrieved_at){const stamp=document.createElement('p');stamp.className='muted';stamp.textContent=messages[lang][4]+': '+row.retrieved_at;document.querySelector('.detail')?.prepend(stamp)}}
  // Correct the inherited live API labels: static mode never claims live queries.
- for(const el of document.querySelectorAll('footer p')){if(el.textContent===tr(lang,'dataNote'))el.textContent=messages[lang][4]+': '+snapshot.updated_at}
+ for(const el of document.querySelectorAll('footer p')){if(el.textContent===tr(lang,'dataNote'))el.textContent=messages[lang][4]+': '+(snapshot.mirror?.overview_updated_at??snapshot.updated_at)}
  for(const el of document.querySelectorAll('.searchfoot small'))el.textContent=messages[lang][3];
  for(const a of document.querySelectorAll('a[href]')){const href=a.getAttribute('href');if(internal(href))a.setAttribute('href','#'+href)}
  for(const form of document.querySelectorAll('form'))form.addEventListener('submit',e=>{e.preventDefault();const target=form.getAttribute('action');const q=new URLSearchParams(new FormData(form));for(const [k,v] of [...q])if(!v)q.delete(k);location.hash=target+(q.size?'?'+q:'');});
