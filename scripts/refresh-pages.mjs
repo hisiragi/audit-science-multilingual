@@ -2,7 +2,7 @@ import {readFile,writeFile,mkdir,rename,copyFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 const SOURCE='https://audit.science';
 const PREVIOUS='https://auditsciencemirror.hisiragi.site/pages/data.json';
-const MAX_RECORDS=7500, PAGE_SIZE=50, MAX_BYTES=15_000_000;
+const MAX_RECORDS=7500, PAGE_SIZE=20, MAX_BYTES=15_000_000;
 const recordKeys='id paper_id paper_title paper_doi journal_canonical venue_tier field_canonical year citations effective_verdict effective_severity issue_type category_canonical conclusion_impact impact_grade impact_score has_visual_proof is_retracted has_correction has_expression_of_concern is_on_pubpeer created_at'.split(' ');
 const overviewKeys='total_papers total_findings confirmed_findings confirmed_critical confirmed_high confirmed_medium_low grade_s_a_papers'.split(' ');
 const scoreKeys='journal audited_papers total_confirmed_papers total_confirmed_findings corrected_papers retracted_papers open_full_papers'.split(' ');
@@ -35,15 +35,35 @@ export async function refresh(previous,{fetcher=fetch,now=new Date(),log=console
  // Latest page ensures timely additions; a rolling crawl converges on all publicly listed metadata without
  // downloading the entire data set every 10 minutes.
  const [overviewResult,latestResult]=await Promise.allSettled([
-  rpc('stats.overview',null,fetcher),rpc('findings.list',{page:'1',page_size:String(PAGE_SIZE),sort:'newest'},fetcher)
+  rpc('stats.overview',null,fetcher),rpc('findings.list',null,fetcher)
  ]);
- if(latestResult.status!=='fulfilled')throw Error('Latest findings unavailable; keep previous deployed site: '+latestResult.reason);
- const latest=checkList(latestResult.value), totalPages=Math.min(150,Math.max(1,n(latest.total_pages,1))), total=n(latest.total);
+ let latest,homeOverview=null;
+ if(latestResult.status==='fulfilled')latest=checkList(latestResult.value);
+ else {
+  // The ordinary upstream homepage embeds the same default public metadata for its own first screen.
+  // A single public page request is a low-load fallback for a temporarily unavailable RPC, not a bulk crawl.
+  try{
+   const response=await fetcher(SOURCE+'/',{headers:{Accept:'text/html','User-Agent':'AuditScienceGlobalViewer/1.0'},redirect:'error',signal:AbortSignal.timeout(18000)});
+   if(!response.ok)throw Error('Homepage HTTP '+response.status);
+   const text=await response.text();if(text.length>2_500_000)throw Error('Homepage too large');
+   const match=text.match(/<script id="__INITIAL_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+   if(!match)throw Error('No metadata embedded in homepage');
+   const data=JSON.parse(match[1]);latest=checkList(data['findings.list:default']);homeOverview=data['stats.overview'];
+   log('Using public homepage metadata; full list RPC unavailable');
+  }catch(e){
+   if(overviewResult.status==='fulfilled'&&Number.isFinite(overviewResult.value?.total_papers)) {
+    log('Findings retained; overview updated only.');
+    return {...previous,overview:pick(overviewResult.value,overviewKeys),mirror:{...previous.mirror,overview_updated_at:stamp,latest_checked_at:stamp}};
+   }
+   throw Error('Latest findings and overview unavailable; keep previous deployed site: '+e.message)
+  }
+ }
+ const totalPages=Math.min(400,Math.max(1,n(latest.total_pages,1))), total=n(latest.total);
  const priorCursor=Math.floor(n(previous.mirror?.next_page,2));
  // page 1 is already refreshed every run; then scan one further page.
  const cursor=totalPages===1?1:Math.max(2,Math.min(totalPages,priorCursor));
  let scanned=latest, rollingOkay=true;
- if(cursor>1){try{scanned=checkList(await rpc('findings.list',{page:String(cursor),page_size:String(PAGE_SIZE),sort:'newest'},fetcher))}catch(e){rollingOkay=false;log('Rolling page retained: '+e.message)}}
+ if(cursor>1){try{scanned=checkList(await rpc('findings.list',{page:String(cursor)},fetcher))}catch(e){rollingOkay=false;log('Rolling page retained: '+e.message)}}
  const cycleId=date(previous.mirror?.cycle_started_at)??stamp;
  const old=previous.findings.map(x=>cleanRecord(x,date(x.retrieved_at)??previous.updated_at));
  const records=new Map(old.map(r=>[r.id,r]));
@@ -68,6 +88,7 @@ export async function refresh(previous,{fetcher=fetch,now=new Date(),log=console
  }
  let overview=pick(previous.overview,overviewKeys),overviewUpdated=date(previous.mirror?.overview_updated_at)??previous.updated_at;
  if(overviewResult.status==='fulfilled'&&Number.isFinite(overviewResult.value?.total_papers)){overview=pick(overviewResult.value,overviewKeys);overviewUpdated=stamp}
+ else if(Number.isFinite(homeOverview?.total_papers)){overview=pick(homeOverview,overviewKeys);overviewUpdated=stamp}
  else log('Overview retained; original unavailable');
  const result={source:SOURCE+'/',updated_at:stamp,overview,findings,scorecard,pipeline,mirror:{next_page:rollingOkay?(completed?2:cursor+1):cursor,cycle_started_at:completed?stamp:cycleId,total_pages:totalPages,source_total:total,overview_updated_at:overviewUpdated,scorecard_updated_at:scorecardUpdated,scorecard_checked_at:scorecardChecked,pipeline_checked_at:pipelineChecked,completed_cycles:n(previous.mirror?.completed_cycles)+(completed?1:0),latest_checked_at:stamp}};
  log('Saved '+result.findings.length+' / '+total+' public metadata records; next page '+result.mirror.next_page);
