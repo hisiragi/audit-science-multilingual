@@ -1,10 +1,11 @@
 import {readFile,writeFile,mkdir,copyFile,appendFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {mergeDetails,refreshArchive} from './archive-details.mjs';
 const SOURCE='https://audit.science';
 const COLLEAGUE='https://jimoto-llm.org/mirror-audit.science';
 const PREVIOUS='https://auditsciencemirror.hisiragi.site/pages/data.json';
 const MAX_RECORDS=7500, PAGE_SIZE=20, MAX_BYTES=15_000_000;
-const recordKeys='id paper_id paper_title paper_doi journal_canonical venue_tier field_canonical year citations effective_verdict effective_severity issue_type category_canonical conclusion_impact impact_grade impact_score has_visual_proof is_retracted has_correction has_expression_of_concern is_on_pubpeer created_at'.split(' ');
+const recordKeys='id paper_id paper_title paper_doi journal_canonical venue_tier field_canonical year citations effective_verdict effective_severity issue_type category_canonical conclusion_impact impact_grade impact_score has_visual_proof is_retracted has_correction has_expression_of_concern is_on_pubpeer created_at cross_model_verified vlm_visual_verified'.split(' ');
 const overviewKeys='total_papers total_findings confirmed_findings confirmed_critical confirmed_high confirmed_medium_low grade_s_a_papers'.split(' ');
 const scoreKeys='journal audited_papers total_confirmed_papers total_confirmed_findings corrected_papers retracted_papers open_full_papers'.split(' ');
 const scoreSummary='total_audited_papers total_confirmed_papers total_confirmed_findings total_journals'.split(' ');
@@ -187,18 +188,25 @@ async function main(){
  }
  previous.findings=[...records.values()].sort((a,b)=>(Number(b.impact_score)||0)-(Number(a.impact_score)||0)||(Number(b.citations)||0)-(Number(a.citations)||0)||b.id-a.id).slice(0,MAX_RECORDS);
  console.log('Merged known metadata: '+previous.findings.length+' records; new seed/pool: '+seedChanged);
- const [original,colleague]=await Promise.allSettled([refresh(previous),refreshColleague(previous)]);
+ const archiveQueue=JSON.parse(await readFile('pages/archive-queue.json','utf8'));
+ const archiveSeed=JSON.parse(await readFile('pages/detail-seed.json','utf8')).filter(d=>!previous.details?.[d.id]).slice(0,10);
+ const [original,colleague,archive]=await Promise.allSettled([refresh(previous),refreshColleague(previous),archiveSeed.length?Promise.resolve({details:archiveSeed,checked:0,pending:archiveQueue.length-archiveSeed.length,next:0}):refreshArchive(previous,archiveQueue)]);
+ const archiveData=archive.status==='fulfilled'?archive.value:{details:[],checked:0,pending:null,next:previous.mirror?.archive_next??0};
  if(original.status==='rejected')console.log('Original '+original.reason.message);
  if(colleague.status==='rejected')console.log('Collaborator '+colleague.reason.message);
  let updated=mergeSnapshots(original.status==='fulfilled'?original.value:null,colleague.status==='fulfilled'?colleague.value:null);
  if(!updated){
-  if(!seedChanged)throw Error('Both sources unavailable or unchanged; keep previous deployed site');
+  if(!seedChanged&&!archiveData.details.length)throw Error('Both sources unavailable or unchanged; keep previous deployed site');
   console.log('Deploying merged owner-provided and historical metadata without a live refresh.');updated=previous;
  }
  // Preserve explicitly supplied index entries when the detailed source doesn't include them in a given sweep.
  const after=new Map(updated.findings.map(r=>[r.id,r]));
- for(const r of previous.findings)if(r.data_origin==='provided'&&!after.has(r.id))after.set(r.id,r);
+ for(const r of previous.findings)if(!after.has(r.id))after.set(r.id,r);
  updated.findings=[...after.values()].slice(0,MAX_RECORDS);
+ updated=mergeDetails({...updated,details:previous.details??{}},archiveData.details);
+ updated.mirror={...updated.mirror,archive_next:archiveData.next,archive_available:archiveQueue.length,archive_details:Object.keys(updated.details).length};
+ if(archiveData.details.length)updated.updated_at=new Date().toISOString();
+ console.log('Wayback details deployed: '+Object.keys(updated.details).length+'; newly added: '+archiveData.details.length);
  await buildPages(updated);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

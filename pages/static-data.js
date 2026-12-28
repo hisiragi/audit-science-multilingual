@@ -27,7 +27,8 @@ export function makeSnapshotTransport(snapshot) {
  }
  case 'findings.get':{
   const f=records.find(x=>s(x.id)===p.get('id'));if(!f)return new Response(null,{status:404});
-  return Response.json({finding:f,paper:{...f,pmcid:f.paper_id,title:f.paper_title,doi:f.paper_doi},reviews:[],sibling_findings:records.filter(r=>r.paper_id===f.paper_id&&r.id!==f.id)})
+  const d=snapshot.details?.[f.id];
+  return Response.json({finding:{...d?.finding,...f},paper:{...f,pmcid:f.paper_id,title:f.paper_title,doi:f.paper_doi,...d?.paper},reviews:arr(d?.reviews),linked_papers:arr(d?.linked_papers),sibling_findings:records.filter(r=>r.paper_id===f.paper_id&&r.id!==f.id)})
  }
  case 'papers.get':{
   const list=records.filter(x=>x.paper_id===p.get('pmcid'));if(!list.length)return new Response(null,{status:404});const f=list[0];

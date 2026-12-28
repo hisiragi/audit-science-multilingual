@@ -10,6 +10,7 @@ on:
       - 'pages/**'
       - 'src/**'
       - 'scripts/refresh-pages.mjs'
+      - 'scripts/archive-details.mjs'
       - '.github/workflows/refresh-pages.yml'
 permissions:
   contents: read

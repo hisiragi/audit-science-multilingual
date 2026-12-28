@@ -19,6 +19,7 @@ function banner(l){
  const aside=document.createElement('aside');aside.className='notice';
  const strong=document.createElement('strong');strong.textContent=title;aside.append(strong);
  const p=document.createElement('p');p.textContent=shown+' '+snapshot.findings.length+(snapshot.mirror?.source_total?' / '+snapshot.mirror.source_total:'')+' '+count+' · '+updated+': '+(snapshot.updated_at??'—');aside.append(p);
+ const details=document.createElement('p');details.textContent='Wayback Machine: '+Object.keys(snapshot.details??{}).length+' / '+(snapshot.mirror?.archive_available??0);aside.append(details);
  const a=document.createElement('a');a.href='https://audit.science/#findings';a.textContent=source+' ↗';a.target='_blank';a.rel='noopener noreferrer';aside.append(a);
  return aside
 }
@@ -36,6 +37,7 @@ async function render() {
  const rid=route.match(/\/finding\/(\d+)/)?.[1],rec=snapshot.findings.find(x=>String(x.id)===rid);
  if(rec?.data_origin){const a=document.createElement('p');a.className='notice';a.textContent=provenance[rec.data_origin]??provenance.original;const link=document.createElement('a');if(rec.data_origin==='jimoto')link.href='https://jimoto-llm.org/mirror-audit.science/finding/'+encodeURIComponent(rec.id);else if(rec.data_origin==='archive'&&/^https:\/\/web\.archive\.org\/web\/\d{14}\/https:\/\/audit\.science\/$/.test(rec.source_capture??''))link.href=rec.source_capture;if(link.href){link.textContent=' ↗';link.target='_blank';link.rel='noopener noreferrer';a.append(link)}document.querySelector('.detail')?.prepend(a)}
 
+ const archive=snapshot.details?.[rid];if(archive&&/^https:\/\/web\.archive\.org\/web\/\d{14}\/https:\/\/audit\.science\/finding\/\d+$/.test(archive.source_capture)){const p=document.createElement('p');p.className='notice';const a=document.createElement('a');a.href=archive.source_capture;a.textContent='Wayback Machine — '+archive.captured_at+' ↗';a.target='_blank';a.rel='noopener noreferrer';p.append(a);document.querySelector('.detail')?.prepend(p)}
  const id=route.match(/\/finding\/(\d+)/)?.[1];if(id){const row=snapshot.findings.find(r=>String(r.id)===id);if(row?.retrieved_at){const stamp=document.createElement('p');stamp.className='muted';stamp.textContent=messages[lang][4]+': '+row.retrieved_at;document.querySelector('.detail')?.prepend(stamp)}}
  // Correct the inherited live API labels: static mode never claims live queries.
  for(const el of document.querySelectorAll('footer p')){if(el.textContent===tr(lang,'dataNote'))el.textContent=messages[lang][4]+': '+(snapshot.mirror?.overview_updated_at??snapshot.updated_at)}
