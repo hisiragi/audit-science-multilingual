@@ -1,6 +1,12 @@
-# Audit Science Global Viewer — Cloudflare Pages
+# Audit Science Global Viewer — GitHub Pages / Cloudflare Pages
 
 非公式の多言語閲覧用ミラー。Cloudflare Pages Functions（Advanced Mode、JavaScript ES Modules）で動作し、APIキー、DB、KV、Workers AIは不要です。デフォルトは日本語です。
+
+## GitHub Pages
+
+このリポジトリのルートをGitHub Pagesで配信してください。初期画面は `index.html`、6言語のUIとルーティングは `pages/app.js`、データは `pages/data.json` です。GitHub Pagesにはサーバー機能がないため、原サイトの公開メタデータのスナップショットを使います。保存件数と更新日時を画面上に明示し、保存範囲だけをブラウザで検索・絞り込みます。本文・画像を転載せず、全件検索・詳細な根拠は原サイトへのリンク。Cloudflare版は従来どおりライブAPI方式です。
+
+公開先: https://auditsciencemirror.hisiragi.site/
 
 ## Cloudflare Pagesへのデプロイ
 
@@ -31,7 +37,7 @@ npx wrangler pages project create audit-science-multilingual
 npm run deploy
 ```
 
-既存のPagesプロジェクトを使う場合、wrangler.jsoncのnameをそのプロジェクト名に合わせます。GitHub Pages単体はサーバー側Functionを実行できないため、ライブAPI取得・SSRを維持したこの版はCloudflare Pages専用です。GitHubリポジトリとの連携は可能です。
+既存のPagesプロジェクトを使う場合、wrangler.jsoncのnameをそのプロジェクト名に合わせます。GitHub Pages単体では上記の静的スナップショット版を利用できます。ライブAPI取得・SSRにはCloudflare Pages Functionsが必要です。
 
 実際のアカウントへの公開デプロイは未実施です。公開時に上流API利用条件を確認してください。
 

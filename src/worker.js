@@ -1,6 +1,8 @@
 import {langs,tr,label} from './i18n.js';
 import {css} from './style.js';
 const BASE='https://audit.science';
+let rpcTransport;
+export function setRpcTransport(fn){rpcTransport=fn;}
 const methods=new Set(['stats.overview','filters.options','findings.list','findings.get','papers.get','stats.pipeline','analytics.scorecard']);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pick=(o,keys)=>Object.fromEntries(keys.filter(k=>o?.[k]!==undefined).map(k=>[k,o[k]]));
@@ -28,7 +30,7 @@ async function rpc(method,params,request,ctx){
  if(cacheable&&cache){try{const cached=await cache.match(key);if(cached)return await cached.json()}catch{}}
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),10000);
  try{
- const res=await fetch(url,{method:'GET',headers:{Accept:'application/json'},redirect:'error',signal:controller.signal});
+ const res=await (rpcTransport??fetch)(url,{method:'GET',headers:{Accept:'application/json'},redirect:'error',signal:controller.signal});
  if(!res.ok){const err=Error('Upstream '+res.status);err.status=res.status;throw err}
  const len=Number(res.headers.get('content-length'));if(len>2500000)throw Error('Response too large');
  const body=await res.text();if(body.length>2500000)throw Error('Response too large');const d=project(method,JSON.parse(body));

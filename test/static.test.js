@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import worker,{setRpcTransport} from '../src/worker.js';
+import {makeSnapshotTransport} from '../pages/static-data.js';
+const snap=JSON.parse(fs.readFileSync(new URL('../pages/data.json',import.meta.url)));
+setRpcTransport(makeSnapshotTransport(snap));
+const get=path=>worker.fetch(new Request('https://static-viewer.example'+path),{}, {});
+test('saved source data is real, sanitized metadata',()=>{assert(snap.findings.length>0);assert(snap.overview.total_papers>0);assert(snap.findings.every(f=>!('summary' in f)&&!('visual_proofs' in f)));});
+for(const lang of ['ja','en','zh','ko','es','fr'])test('static page in '+lang,async()=>{let r=await get('/'+lang+'/');assert.equal(r.status,200);assert((await r.text()).includes('Audit Science'));});
+test('local DOI search',async()=>{let f=snap.findings[0];let r=await get('/ja/findings?q='+encodeURIComponent(f.paper_doi??f.paper_id));assert.equal(r.status,200);assert((await r.text()).includes('/ja/finding/'+f.id));});
+test('static finding and original link',async()=>{let f=snap.findings[0];let r=await get('/ja/finding/'+f.id);assert.equal(r.status,200);assert((await r.text()).includes('https://audit.science/finding/'+f.id));});
+test('local scorecard',async()=>{assert.equal((await get('/ja/scorecard')).status,200);});
+test('unknown finding not invented',async()=>{assert.equal((await get('/ja/finding/999999999')).status,404);});
