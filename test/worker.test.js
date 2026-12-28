@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+const worker = (await import(process.env.AUDIT_TEST_BUNDLE==='1'?'../dist/_worker.js':'../src/worker.js')).default;
+import {langs} from '../src/i18n.js';
+const originalFetch=globalThis.fetch;
+const f={id:123,paper_id:'PMC123',paper_title:'<img src=x onerror=alert(1)> Paper',paper_doi:'10.1234/sample',year:2026,journal_canonical:'Journal',field_canonical:'oncology',citations:7,effective_severity:'critical',effective_verdict:'confirmed',issue_type:'unexplained_image_duplication',conclusion_impact:'undermines_key_figure',impact_grade:'A',has_visual_proof:true,summary:'DO_NOT_PUBLISH_FULL_REPORT',visual_proofs:[{url:'https://example.com/private.png'}]};
+const calls=[];
+globalThis.fetch=async(url,opts)=>{let u=new URL(url);calls.push([u,opts]);assert.equal(u.origin,'https://audit.science');assert.equal(opts.method,'GET');assert.equal(opts.redirect,'error');assert(!('cookie' in opts.headers));let d;
+ switch(u.pathname){
+ case '/rpc/stats.overview':d={total_papers:999,confirmed_findings:12,confirmed_critical:3,confirmed_high:9};break;
+ case '/rpc/findings.list':d={items:[f],total:42,page:Number(u.searchParams.get('page')??1),total_pages:3};break;
+ case '/rpc/filters.options':d={fields:[{value:'oncology',count:7}],journals:[{value:'Journal',count:3}],issue_types:[{value:'unexplained_image_duplication',count:1}]};break;
+ case '/rpc/findings.get':d={finding:f,paper:{pmcid:'PMC123',title:'A paper',doi:'10.1234/sample'},reviews:[{reviewer_model:'Model',verdict:'confirmed',rationale:'PRIVATE_PROSE'}],sibling_findings:[]};break;
+ case '/rpc/papers.get':d={paper:{pmcid:'PMC123',title:'A paper'},headline_findings:[f]};break;
+ case '/rpc/analytics.scorecard':d={generated_at:'2026-12-28',summary:{total_audited_papers:100},journals:[{journal:'Journal',audited_papers:100,total_confirmed_papers:2,total_confirmed_findings:3}]};break;
+ case '/rpc/stats.pipeline':return new Response('Unavailable',{status:503});
+ default:throw Error('unknown call');}
+ return Response.json(d);
+};
+const get=p=>worker.fetch(new Request('https://viewer.example'+p),{},{});test('default language redirects',async()=>{const r=await get('/');assert.equal(r.status,302);assert.equal(r.headers.get('location'),'https://viewer.example/ja/')});
+for(const l of Object.keys(langs))test('localized '+l,async()=>{const r=await get('/'+l+'/');assert.equal(r.status,200);assert.equal(r.headers.get('content-language'),l);const s=await r.text();assert(s.includes('lang="'+l+'"'));assert(s.includes('&lt;img src=x onerror=alert(1)&gt;'));assert(!s.includes('DO_NOT_PUBLISH_FULL_REPORT'));assert(s.includes('/'+l+'/finding/123'))});
+test('search filters pagination and encoding',async()=>{let r=await get('/ja/findings?q=%3Cscript%3E&page=2&fields=oncology&only_with_visuals=1&legacy=1&sort=invalid&target=http://evil.test');assert.equal(r.status,200);const s=await r.text();assert(!s.includes('<script>'));assert(s.includes('&lt;script&gt;'));const q=calls.findLast(x=>x[0].pathname==='/rpc/findings.list')[0];assert.equal(q.searchParams.get('q'),'<script>');assert.equal(q.searchParams.get('page'),'2');assert.equal(q.searchParams.get('fields'),'oncology');assert.equal(q.searchParams.get('exclude_legacy_cell_lines'),'0');assert.equal(q.searchParams.get('sort'),'impact');assert(!q.searchParams.has('target'));assert(s.includes('page=3'))});
+test('detail uses metadata only',async()=>{const r=await get('/ja/finding/123'),s=await r.text();assert.equal(r.status,200);assert(s.includes('https://audit.science/finding/123'));assert(s.includes('https://doi.org/10.1234/sample'));assert(!s.includes('DO_NOT_PUBLISH_FULL_REPORT'));assert(!s.includes('PRIVATE_PROSE'));assert(!s.includes('private.png'))});
+test('paper route',async()=>{const r=await get('/zh/paper/PMC123');assert.equal(r.status,200);assert((await r.text()).includes('https://pmc.ncbi.nlm.nih.gov/articles/PMC123/'))});
+test('scorecard',async()=>{const r=await get('/fr/scorecard');assert.equal(r.status,200);assert((await r.text()).includes('Journal'))});
+test('pipeline fail explicit',async()=>{const r=await get('/ja/pipeline');assert.equal(r.status,502);assert((await r.text()).includes('取得できません'))});
+test('methodology and robots',async()=>{assert.equal((await get('/ko/methodology')).status,200);assert((await (await get('/robots.txt')).text()).includes('Disallow: /'))});
+test('invalid path never proxies or redirects',async()=>{const n=calls.length;assert.equal((await get('/ja/rpc/stats.overview')).status,404);assert.equal((await get('/ja/finding/https:%2f%2fevil.test')).status,404);assert.equal(calls.length,n)});
+test('POST not proxied',async()=>{let r=await worker.fetch(new Request('https://viewer.example/ja/',{method:'POST'}),{},{});assert.equal(r.status,405)});
+test('HEAD no response body',async()=>{const r=await worker.fetch(new Request('https://viewer.example/ja/methodology',{method:'HEAD'}),{},{});assert.equal(r.status,200);assert.equal(await r.text(),'')});

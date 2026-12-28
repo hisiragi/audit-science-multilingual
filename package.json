@@ -1,0 +1,17 @@
+{
+  "name": "audit-science-multilingual-pages",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "npm run build && wrangler pages dev dist",
+    "deploy": "npm run build && wrangler pages deploy dist",
+    "test": "node --test",
+    "test:bundle": "npm run build && AUDIT_TEST_BUNDLE=1 node --test"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0",
+    "esbuild": "0.28.2"
+  }
+}
