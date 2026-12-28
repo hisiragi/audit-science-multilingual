@@ -1,10 +1,10 @@
 import {readFile,writeFile,mkdir,copyFile,appendFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
-import {mergeDetails,refreshArchive} from './archive-details.mjs';
+import {mergeDetails,refreshArchive,refreshLiveDetails} from './archive-details.mjs';
 const SOURCE='https://audit.science';
 const COLLEAGUE='https://jimoto-llm.org/mirror-audit.science';
 const PREVIOUS='https://auditsciencemirror.hisiragi.site/pages/data.json';
-const MAX_RECORDS=7500, PAGE_SIZE=20, MAX_BYTES=15_000_000;
+const MAX_RECORDS=7500, PAGE_SIZE=20, MAX_BYTES=35_000_000;
 const recordKeys='id paper_id paper_title paper_doi journal_canonical venue_tier field_canonical year citations effective_verdict effective_severity issue_type category_canonical conclusion_impact impact_grade impact_score has_visual_proof is_retracted has_correction has_expression_of_concern is_on_pubpeer created_at cross_model_verified vlm_visual_verified'.split(' ');
 const overviewKeys='total_papers total_findings confirmed_findings confirmed_critical confirmed_high confirmed_medium_low grade_s_a_papers'.split(' ');
 const scoreKeys='journal audited_papers total_confirmed_papers total_confirmed_findings corrected_papers retracted_papers open_full_papers'.split(' ');
@@ -189,24 +189,29 @@ async function main(){
  previous.findings=[...records.values()].sort((a,b)=>(Number(b.impact_score)||0)-(Number(a.impact_score)||0)||(Number(b.citations)||0)-(Number(a.citations)||0)||b.id-a.id).slice(0,MAX_RECORDS);
  console.log('Merged known metadata: '+previous.findings.length+' records; new seed/pool: '+seedChanged);
  const archiveQueue=JSON.parse(await readFile('pages/archive-queue.json','utf8'));
- const archiveSeed=JSON.parse(await readFile('pages/detail-seed.json','utf8')).filter(d=>!previous.details?.[d.id]).slice(0,10);
- const [original,colleague,archive]=await Promise.allSettled([refresh(previous),refreshColleague(previous),archiveSeed.length?Promise.resolve({details:archiveSeed,checked:0,pending:archiveQueue.length-archiveSeed.length,next:0}):refreshArchive(previous,archiveQueue)]);
- const archiveData=archive.status==='fulfilled'?archive.value:{details:[],checked:0,pending:null,next:previous.mirror?.archive_next??0};
+ const [original,colleague,live]=await Promise.allSettled([refresh(previous),refreshColleague(previous),refreshLiveDetails(previous,{limit:10})]);
+ const liveData=live.status==='fulfilled'?live.value:{details:[],next:previous.mirror?.live_detail_next??0};
+ const remaining=10-liveData.details.length;
+ let archiveData={details:[],next:previous.mirror?.archive_next??0};
+ if(remaining>0){
+  const archiveSeed=JSON.parse(await readFile('pages/detail-seed.json','utf8')).filter(d=>!previous.details?.[d.id]).slice(0,remaining);
+  try{archiveData=archiveSeed.length?{details:archiveSeed,next:0}:await refreshArchive(mergeDetails(previous,liveData.details),archiveQueue,{limit:remaining})}catch(e){console.log('Wayback retained: '+e.message)}
+ }
  if(original.status==='rejected')console.log('Original '+original.reason.message);
  if(colleague.status==='rejected')console.log('Collaborator '+colleague.reason.message);
  let updated=mergeSnapshots(original.status==='fulfilled'?original.value:null,colleague.status==='fulfilled'?colleague.value:null);
  if(!updated){
-  if(!seedChanged&&!archiveData.details.length)throw Error('Both sources unavailable or unchanged; keep previous deployed site');
+  if(!seedChanged&&!archiveData.details.length&&!liveData.details.length)throw Error('Both sources unavailable or unchanged; keep previous deployed site');
   console.log('Deploying merged owner-provided and historical metadata without a live refresh.');updated=previous;
  }
  // Preserve explicitly supplied index entries when the detailed source doesn't include them in a given sweep.
  const after=new Map(updated.findings.map(r=>[r.id,r]));
  for(const r of previous.findings)if(!after.has(r.id))after.set(r.id,r);
  updated.findings=[...after.values()].slice(0,MAX_RECORDS);
- updated=mergeDetails({...updated,details:previous.details??{}},archiveData.details);
- updated.mirror={...updated.mirror,archive_next:archiveData.next,archive_available:archiveQueue.length,archive_details:Object.keys(updated.details).length};
- if(archiveData.details.length)updated.updated_at=new Date().toISOString();
- console.log('Wayback details deployed: '+Object.keys(updated.details).length+'; newly added: '+archiveData.details.length);
+ updated=mergeDetails({...updated,details:previous.details??{}},[...liveData.details,...archiveData.details]);
+ updated.mirror={...updated.mirror,archive_next:archiveData.next,archive_available:archiveQueue.length,archive_details:Object.values(updated.details).filter(d=>d.source_origin!=='original'||d.archive_capture).length,live_detail_next:liveData.next,live_details:Object.values(updated.details).filter(d=>d.source_origin==='original').length};
+ if(archiveData.details.length||liveData.details.length)updated.updated_at=new Date().toISOString();
+ console.log('Details deployed: '+Object.keys(updated.details).length+'; live: '+updated.mirror.live_details+'; Wayback: '+updated.mirror.archive_details+'; newly fetched: '+(liveData.details.length+archiveData.details.length));
  await buildPages(updated);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
