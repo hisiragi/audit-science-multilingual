@@ -1,4 +1,4 @@
-import {readFile,writeFile,mkdir,rename,copyFile} from 'node:fs/promises';
+import {readFile,writeFile,mkdir,copyFile,appendFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 const SOURCE='https://audit.science';
 const PREVIOUS='https://auditsciencemirror.hisiragi.site/pages/data.json';
@@ -11,7 +11,7 @@ const pipelineKeys='total_candidates scanned_total pending_total claimed_total f
 const pick=(obj,keys)=>Object.fromEntries(keys.filter(k=>obj?.[k]!==undefined&&['string','number','boolean'].includes(typeof obj[k])).map(k=>[k,typeof obj[k]==='string'?obj[k].slice(0,2500):obj[k]]));
 const date=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))?v:null;
 const validId=x=>Number.isSafeInteger(Number(x?.id))&&Number(x.id)>0;
-export function cleanRecord(x,stamp){const r=pick(x,recordKeys);r.id=Number(r.id);r.retrieved_at=date(stamp);return r}
+export function cleanRecord(x,stamp,origin=x?.data_origin??'original'){const r=pick(x,recordKeys);r.id=Number(r.id);r.retrieved_at=date(stamp);r.data_origin=['original','jimoto','archive','provided'].includes(origin)?origin:'original';if(r.data_origin==='archive'&&/^https:\/\/web\.archive\.org\/web\/\d{14}\/https:\/\/audit\.science\/$/.test(x.source_capture??''))r.source_capture=x.source_capture;if(r.data_origin==='provided')r.received_at=date(x.received_at);return r}
 export function validSnapshot(x){
  if(!x||x.source!==SOURCE+'/'||!date(x.updated_at)||!Array.isArray(x.findings)||x.findings.length>MAX_RECORDS||!x.findings.every(validId))throw Error('Invalid previous snapshot');
  return x
@@ -24,7 +24,14 @@ async function jsonFetch(url,fetcher=fetch){
  const text=await response.text();if(text.length>MAX_BYTES)throw Error('Response too large');return JSON.parse(text)
 }
 function rpc(method,qs,fetcher){return jsonFetch(SOURCE+'/rpc/'+method+(qs?'?'+new URLSearchParams(qs):''),fetcher)}
-function checkList(d){if(!d||!Array.isArray(d.items)||d.items.length===0||d.items.length>100||!d.items.every(validId)||!Number.isInteger(n(d.total_pages))||n(d.total_pages)<1)throw Error('Unexpected findings response');return d;}
+function checkList(d){
+ if(!d||!Array.isArray(d.items))throw Error('Unexpected findings response (missing items array)');
+ const items=d.items.filter(validId).slice(0,100);
+ if(!items.length)throw Error('Unexpected findings response (no valid records)');
+ const total=n(d.total,0),size=n(d.page_size,items.length);
+ let totalPages=n(d.total_pages,0);if(!Number.isInteger(totalPages)||totalPages<1)totalPages=total>0&&size>0?Math.ceil(total/size):0;
+ return {...d,items,total,total_pages:totalPages};
+}
 function sanitizeScore(d){
  if(!d||!Array.isArray(d.journals)||!d.summary)throw Error('Invalid scorecard');
  return {generated_at:date(d.generated_at),summary:pick(d.summary,scoreSummary),journals:d.journals.slice(0,250).map(x=>pick(x,scoreKeys))}
@@ -37,38 +44,46 @@ export async function refresh(previous,{fetcher=fetch,now=new Date(),log=console
  const [overviewResult,latestResult]=await Promise.allSettled([
   rpc('stats.overview',null,fetcher),rpc('findings.list',null,fetcher)
  ]);
- let latest,homeOverview=null;
- if(latestResult.status==='fulfilled')latest=checkList(latestResult.value);
- else {
-  // The ordinary upstream homepage embeds the same default public metadata for its own first screen.
-  // A single public page request is a low-load fallback for a temporarily unavailable RPC, not a bulk crawl.
+ let latest=null,homeOverview=null,homePartial=false;
+ if(latestResult.status==='fulfilled'){try{latest=checkList(latestResult.value)}catch(e){log('RPC list: '+e.message)}}
+ if(!latest) {
   try{
    const response=await fetcher(SOURCE+'/',{headers:{Accept:'text/html','User-Agent':'AuditScienceGlobalViewer/1.0'},redirect:'error',signal:AbortSignal.timeout(18000)});
    if(!response.ok)throw Error('Homepage HTTP '+response.status);
    const text=await response.text();if(text.length>2_500_000)throw Error('Homepage too large');
    const match=text.match(/<script id="__INITIAL_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
    if(!match)throw Error('No metadata embedded in homepage');
-   const data=JSON.parse(match[1]);latest=checkList(data['findings.list:default']);homeOverview=data['stats.overview'];
-   log('Using public homepage metadata; full list RPC unavailable');
-  }catch(e){
-   if(overviewResult.status==='fulfilled'&&Number.isFinite(overviewResult.value?.total_papers)) {
-    log('Findings retained; overview updated only.');
-    return {...previous,overview:pick(overviewResult.value,overviewKeys),mirror:{...previous.mirror,overview_updated_at:stamp,latest_checked_at:stamp}};
+   const data=JSON.parse(match[1]);homeOverview=data['stats.overview'];
+   log('Homepage metadata keys: '+Object.keys(data).join(', '));
+   try{latest=checkList(data['findings.list:default']);log('Using public homepage list metadata');}
+   catch(e){
+    log('Homepage list: '+e.message);
+    if(Array.isArray(homeOverview?.featured_findings)&&homeOverview.featured_findings.some(validId)){
+      latest=checkList({items:homeOverview.featured_findings,total:0,total_pages:0});homePartial=true;log('Using homepage featured metadata only.');
+    }
    }
-   throw Error('Latest findings and overview unavailable; keep previous deployed site: '+e.message)
-  }
+  }catch(e){log('Homepage unavailable: '+e.message)}
  }
- const totalPages=Math.min(400,Math.max(1,n(latest.total_pages,1))), total=n(latest.total);
+ if(!latest){
+   const ov=overviewResult.status==='fulfilled'?overviewResult.value:homeOverview;
+   if(Number.isFinite(ov?.total_papers)){
+    log('Findings retained; overview updated only.');
+    return {...previous,overview:pick(ov,overviewKeys),mirror:{...previous.mirror,overview_updated_at:stamp,latest_checked_at:stamp}};
+   }
+   throw Error('Latest findings and overview unavailable; keep previous deployed site')
+ }
+ const totalPages=Math.min(400,Math.max(1,n(latest.total_pages,1))), total=n(latest.total)||n(previous.mirror?.source_total,0);
+ const completeList=latest.total_pages>0&&!homePartial;
  const priorCursor=Math.floor(n(previous.mirror?.next_page,2));
  // page 1 is already refreshed every run; then scan one further page.
  const cursor=totalPages===1?1:Math.max(2,Math.min(totalPages,priorCursor));
- let scanned=latest, rollingOkay=true;
- if(cursor>1){try{scanned=checkList(await rpc('findings.list',{page:String(cursor)},fetcher))}catch(e){rollingOkay=false;log('Rolling page retained: '+e.message)}}
+ let scanned=latest, rollingOkay=completeList;
+ if(cursor>1&&completeList){try{scanned=checkList(await rpc('findings.list',{page:String(cursor)},fetcher))}catch(e){rollingOkay=false;log('Rolling page retained: '+e.message)}}
  const cycleId=date(previous.mirror?.cycle_started_at)??stamp;
- const old=previous.findings.map(x=>cleanRecord(x,date(x.retrieved_at)??previous.updated_at));
+ const old=previous.findings.map(x=>cleanRecord(x,date(x.retrieved_at)??(x.data_origin==='provided'?null:previous.updated_at)));
  const records=new Map(old.map(r=>[r.id,r]));
- for(const x of [...latest.items,...(rollingOkay?scanned.items:[])])records.set(Number(x.id),cleanRecord(x,stamp));
- const completed=rollingOkay&&(cursor>=totalPages);
+ for(const x of [...latest.items,...(rollingOkay?scanned.items:[])])records.set(Number(x.id),cleanRecord(x,stamp,'original'));
+ const completed=completeList&&rollingOkay&&(cursor>=totalPages);
  // Remove records not seen in this completed pass only after a full sweep. Keep latest so changes at the
  // start of the list are not discarded. The stale time is explicit on each record.
  let findings=[...records.values()];
@@ -90,7 +105,7 @@ export async function refresh(previous,{fetcher=fetch,now=new Date(),log=console
  if(overviewResult.status==='fulfilled'&&Number.isFinite(overviewResult.value?.total_papers)){overview=pick(overviewResult.value,overviewKeys);overviewUpdated=stamp}
  else if(Number.isFinite(homeOverview?.total_papers)){overview=pick(homeOverview,overviewKeys);overviewUpdated=stamp}
  else log('Overview retained; original unavailable');
- const result={source:SOURCE+'/',updated_at:stamp,overview,findings,scorecard,pipeline,mirror:{next_page:rollingOkay?(completed?2:cursor+1):cursor,cycle_started_at:completed?stamp:cycleId,total_pages:totalPages,source_total:total,overview_updated_at:overviewUpdated,scorecard_updated_at:scorecardUpdated,scorecard_checked_at:scorecardChecked,pipeline_checked_at:pipelineChecked,completed_cycles:n(previous.mirror?.completed_cycles)+(completed?1:0),latest_checked_at:stamp}};
+ const result={source:SOURCE+'/',updated_at:stamp,overview,findings,scorecard,pipeline,mirror:{next_page:rollingOkay?(completed?2:cursor+1):priorCursor,cycle_started_at:completed?stamp:cycleId,total_pages:totalPages,source_total:total,overview_updated_at:overviewUpdated,scorecard_updated_at:scorecardUpdated,scorecard_checked_at:scorecardChecked,pipeline_checked_at:pipelineChecked,completed_cycles:n(previous.mirror?.completed_cycles)+(completed?1:0),latest_checked_at:stamp}};
  log('Saved '+result.findings.length+' / '+total+' public metadata records; next page '+result.mirror.next_page);
  return result;
 }
@@ -102,13 +117,43 @@ export async function buildPages(snapshot,out='site-build'){
  await writeFile(out+'/pages/data.json',JSON.stringify(snapshot)+'\n');
 }
 async function main(){
- let seed=validSnapshot(JSON.parse(await readFile('pages/data.json','utf8'))), previous=seed;
- try{
-  const remote=validSnapshot(await jsonFetch(PREVIOUS+'?t='+Date.now()));
-  if(Date.parse(remote.updated_at)>=Date.parse(seed.updated_at))previous=remote;
- }catch(e){throw Error('Previous deployed snapshot unavailable; refusing to reset archive. '+e.message)}
- // If latest data cannot be obtained, exit nonzero so deploy never replaces a working site with stale seed.
- const updated=await refresh(previous);
+ const seed=validSnapshot(JSON.parse(await readFile('pages/data.json','utf8')));
+ const pool=JSON.parse(await readFile('pages/pool.json','utf8'));
+ let remote;
+ try{remote=validSnapshot(await jsonFetch(PREVIOUS+'?t='+Date.now()))}catch(e){throw Error('Previous deployed snapshot unavailable; refusing to reset archive. '+e.message)}
+ const previous=Date.parse(seed.updated_at)>Date.parse(remote.updated_at)?{...remote,...seed,mirror:{...remote.mirror,...seed.mirror}}:{...remote,mirror:{...seed.mirror,...remote.mirror}};
+ const records=new Map(remote.findings.map(r=>[Number(r.id),r]));
+ let seedChanged=false;
+ for(const r of seed.findings){
+  const old=records.get(Number(r.id));if(!old||Date.parse(r.retrieved_at??seed.updated_at)>Date.parse(old.retrieved_at??remote.updated_at)){records.set(Number(r.id),r);seedChanged=true}
+ }
+ for(const [id,paper_id,eff,issue,outcome,visual] of pool.records){
+  if(!Number.isSafeInteger(id)||id<1||!['critical','high','medium','low'].includes(eff)||records.has(id))continue;
+  records.set(id,{id,paper_id,effective_severity:eff,issue_type:issue,conclusion_impact:outcome?'changes_or_invalidates_outcome':'unknown',has_visual_proof:visual,data_origin:'provided',received_at:pool.received_at});seedChanged=true;
+ }
+ previous.findings=[...records.values()].sort((a,b)=>(Number(b.impact_score)||0)-(Number(a.impact_score)||0)||(Number(b.citations)||0)-(Number(a.citations)||0)||b.id-a.id).slice(0,MAX_RECORDS);
+ console.log('Merged known metadata: '+previous.findings.length+' records; new seed/pool: '+seedChanged);
+ let updated;
+ try{updated=await refresh(previous)}catch(e){
+  if(!seedChanged)throw e;
+  console.log('Original unavailable; deploying merged collaborator, archived and owner-provided snapshot without marking live refresh. '+e.message);updated=previous;
+ }
+ // Preserve explicitly supplied index entries when the detailed source doesn't include them in a given sweep.
+ const after=new Map(updated.findings.map(r=>[r.id,r]));
+ for(const r of previous.findings)if(r.data_origin==='provided'&&!after.has(r.id))after.set(r.id,r);
+ updated.findings=[...after.values()].slice(0,MAX_RECORDS);
  await buildPages(updated);
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)await main();
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{
+  await main();
+  if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'publish=true\n');
+ }catch(e){
+  const reason=String(e.message??e);
+  if(process.env.GITHUB_OUTPUT&&/keep previous deployed site|refusing to reset archive/.test(reason)){
+   console.log('No update: '+reason);
+   await appendFile(process.env.GITHUB_OUTPUT,'publish=false\n');
+   if(process.env.GITHUB_STEP_SUMMARY)await appendFile(process.env.GITHUB_STEP_SUMMARY,'### No update — previous published snapshot preserved\nThe upstream or previous snapshot was unavailable. The next 10-minute scheduled run will check again.\n');
+  }else throw e;
+ }
+}
