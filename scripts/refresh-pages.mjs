@@ -166,7 +166,7 @@ export function mergeSnapshots(original,collaborator){
 }
 export async function buildPages(snapshot,out='site-build'){
  validSnapshot(snapshot);await mkdir(out+'/pages',{recursive:true});await mkdir(out+'/src',{recursive:true});
- for(const f of ['index.html','robots.txt','.nojekyll','pages/app.js','pages/static-data.js','src/worker.js','src/i18n.js','src/style.js'])await copyFile(f,out+'/'+f);
+ for(const f of ['index.html','robots.txt','.nojekyll','pages/app.js','pages/static-data.js','pages/supplemental.js','src/worker.js','src/i18n.js','src/style.js'])await copyFile(f,out+'/'+f);
  // GitHub Actions custom domains are controlled by settings; preserve CNAME when available.
  try{await copyFile('CNAME',out+'/CNAME')}catch{}
  await writeFile(out+'/pages/data.json',JSON.stringify(snapshot)+'\n');

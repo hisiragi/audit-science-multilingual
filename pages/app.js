@@ -1,6 +1,7 @@
 import worker,{setRpcTransport} from '../src/worker.js';
 import {tr,langs} from '../src/i18n.js';
 import {makeSnapshotTransport} from './static-data.js';
+import {addSupplementalLink,renderSupplemental,addFindingSupplemental} from './supplemental.js';
 const nativeFetch=globalThis.fetch.bind(globalThis);
 const base=new URL('../',import.meta.url);
 const messages={
@@ -26,12 +27,13 @@ function banner(l){
 function currentRoute(){const hash=location.hash.slice(1);return internal(hash)?hash:'/ja/'}
 async function render() {
  const rev=++version,route=currentRoute(),l=route.split('/')[1].split('?')[0],lang=Object.hasOwn(langs,l)?l:'ja';
- const r=await worker.fetch(new Request('https://static-viewer.example'+route),{},{});const html=await r.text();if(rev!==version)return;
+ const isResearch=/^\/(?:ja|en|zh|ko|es|fr)\/research\/?$/.test(route);
+ const r=await worker.fetch(new Request('https://static-viewer.example'+(isResearch?'/'+lang+'/methodology':route)),{},{});const html=await r.text();if(rev!==version)return;
  const doc=new DOMParser().parseFromString(html,'text/html');
  document.documentElement.lang=lang;document.title=doc.title;
  document.head.querySelectorAll('style').forEach(x=>x.remove());for(const style of doc.head.querySelectorAll('style'))document.head.append(style.cloneNode(true));
  document.body.replaceChildren(...doc.body.childNodes);
- const main=document.querySelector('main');main?.prepend(banner(lang));
+ const main=document.querySelector('main');if(isResearch&&main)renderSupplemental(main,lang);const status=banner(lang);addSupplementalLink(status,lang);main?.prepend(status);
  const provenance={ja:{jimoto:'仲間のミラー（保存時点）',archive:'Wayback Machineの過去記録',provided:'提供CSV（元取得日時不明）',original:'原サイト'},en:{jimoto:'Community mirror (snapshot)',archive:'Wayback historical record',provided:'Provided CSV (capture date unknown)',original:'Original site'},zh:{jimoto:'社区镜像（快照）',archive:'Wayback 历史记录',provided:'提供的 CSV（抓取日期未知）',original:'原网站'},ko:{jimoto:'커뮤니티 미러 (스냅샷)',archive:'Wayback 과거 기록',provided:'제공 CSV (수집일 미상)',original:'원본'},es:{jimoto:'Espejo comunitario (instantánea)',archive:'Registro histórico de Wayback',provided:'CSV proporcionado (fecha desconocida)',original:'Fuente original'},fr:{jimoto:'Miroir communautaire (instantané)',archive:'Archive Wayback',provided:'CSV fourni (date inconnue)',original:'Source originale'}}[lang];
  for(const card of document.querySelectorAll('.finding')){const href=card.querySelector('h3 a')?.getAttribute('href');const rec=snapshot.findings.find(x=>String(x.id)===href?.split('/').pop());if(!rec)continue;const b=document.createElement('span');b.className='badge';b.textContent=provenance[rec.data_origin]??provenance.original;card.querySelector('.flags')?.append(b)}
  const rid=route.match(/\/finding\/(\d+)/)?.[1],rec=snapshot.findings.find(x=>String(x.id)===rid);
@@ -39,11 +41,11 @@ async function render() {
 
  const detail=snapshot.details?.[rid];if(detail?.source_origin==='original'&&detail.source_capture==='https://audit.science/finding/'+rid){const p=document.createElement('p');p.className='notice';const a=document.createElement('a');a.href=detail.source_capture;a.textContent=provenance.original+' — '+detail.captured_at+' ↗';a.target='_blank';a.rel='noopener noreferrer';p.append(a);document.querySelector('.detail')?.prepend(p)}
  const archive=detail?.archive_capture?{source_capture:detail.archive_capture,captured_at:detail.archive_capture.match(/web\/(\d{14})\//)?.[1]}:detail;if(archive&&/^https:\/\/web\.archive\.org\/web\/\d{14}\/https:\/\/audit\.science\/finding\/\d+$/.test(archive.source_capture)){const p=document.createElement('p');p.className='notice';const a=document.createElement('a');a.href=archive.source_capture;a.textContent='Wayback Machine — '+archive.captured_at+' ↗';a.target='_blank';a.rel='noopener noreferrer';p.append(a);document.querySelector('.detail')?.prepend(p)}
- const id=route.match(/\/finding\/(\d+)/)?.[1];if(id){const row=snapshot.findings.find(r=>String(r.id)===id);if(row?.retrieved_at){const stamp=document.createElement('p');stamp.className='muted';stamp.textContent=messages[lang][4]+': '+row.retrieved_at;document.querySelector('.detail')?.prepend(stamp)}}
+ const id=route.match(/\/finding\/(\d+)/)?.[1];if(id){addFindingSupplemental(main,lang,id);const row=snapshot.findings.find(r=>String(r.id)===id);if(row?.retrieved_at){const stamp=document.createElement('p');stamp.className='muted';stamp.textContent=messages[lang][4]+': '+row.retrieved_at;document.querySelector('.detail')?.prepend(stamp)}}
  // Correct the inherited live API labels: static mode never claims live queries.
  for(const el of document.querySelectorAll('footer p')){if(el.textContent===tr(lang,'dataNote'))el.textContent=messages[lang][4]+': '+(snapshot.mirror?.overview_updated_at??snapshot.updated_at)}
  for(const el of document.querySelectorAll('.searchfoot small'))el.textContent=messages[lang][3];
- for(const a of document.querySelectorAll('a[href]')){const href=a.getAttribute('href');if(internal(href))a.setAttribute('href','#'+href)}
+ for(const a of document.querySelectorAll('a[href]')){const href=a.getAttribute('href');if(isResearch&&/^\/(?:ja|en|zh|ko|es|fr)\/methodology$/.test(href))a.setAttribute('href','#'+href.replace('methodology','research'));else if(internal(href))a.setAttribute('href','#'+href)}
  for(const form of document.querySelectorAll('form'))form.addEventListener('submit',e=>{e.preventDefault();const target=form.getAttribute('action');const q=new URLSearchParams(new FormData(form));for(const [k,v] of [...q])if(!v)q.delete(k);location.hash=target+(q.size?'?'+q:'');});
  scrollTo(0,0);
 }
