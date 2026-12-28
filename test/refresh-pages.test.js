@@ -19,3 +19,15 @@ test('all source routes unavailable keeps old deployment',async()=>{await assert
 test('rolling error leaves cursor unchanged',async()=>{const {f}=fixture({failRolling:true});const next=await refresh(seed,{fetcher:f,now,log:()=>{}});assert.equal(next.mirror.next_page,2);assert(next.findings.some(x=>x.id===1));});
 test('completed sweep removes records not seen; next cycle begins at 2',async()=>{const {f}=fixture({totalPages:2});const next=await refresh(seed,{fetcher:f,now,log:()=>{}});assert.equal(next.mirror.completed_cycles,1);assert.equal(next.mirror.next_page,2);assert(!next.findings.some(x=>x.id===1));});
 test('scorecard and pipeline are not fetched each ten minutes',async()=>{const a=fixture();const next=await refresh(seed,{fetcher:a.f,now,log:()=>{}});const b=fixture();await refresh(next,{fetcher:b.f,now:new Date(now.getTime()+600000),log:()=>{}});assert(!b.requests.some(x=>x.pathname.includes('scorecard')||x.pathname.includes('pipeline')));});
+import {refreshColleague,mergeSnapshots} from '../scripts/refresh-pages.mjs';
+test('collaborator mirror progress uses capture date, parallel distinct pages, excludes report prose', async()=>{
+ const stamp='2026-12-28T13:05:00Z';const seen=[];
+ const f=async url=>{const u=new URL(url);assert.equal(u.origin,'https://jimoto-llm.org');if(u.pathname.endsWith('/snapshot'))return Response.json({timestamp:stamp,state:'stale',data:{'stats.overview':{total_papers:102},'findings.list:default':{items:[r(1)],total:400}}});const page=Number(u.searchParams.get('page'));seen.push(page);return Response.json({page,page_size:100,total_pages:4,items:[r(20+page)],total:400});};
+ const x=await refreshColleague(seed,{fetcher:f,log:()=>{}});
+ assert.equal(x.updated_at,stamp);assert.equal(x.mirror.colleague_state,'stale');assert.equal(x.mirror.colleague_pages.length,3);assert.deepEqual(seen,[1,2,3]);assert(x.findings.some(r=>r.data_origin==='jimoto'));assert(!JSON.stringify(x).includes('Do not store'));
+});
+test('merge older collaborator records without overwriting updated original records',()=>{
+ const original={...seed,updated_at:'2026-12-28T13:20:00Z',findings:[{...r(1),paper_title:'fresh',retrieved_at:'2026-12-28T13:20:00Z',data_origin:'original'}],mirror:{overview_updated_at:'2026-12-28T13:20:00Z',source_total:100}};
+ const colleague={...seed,findings:[{...r(1),paper_title:'old',retrieved_at:stamp,data_origin:'jimoto'},{...r(2),retrieved_at:stamp,data_origin:'jimoto'}],mirror:{colleague_snapshot_at:stamp,colleague_pages:[1],overview_updated_at:stamp,source_total:90}};
+ const d=mergeSnapshots(original,colleague);assert.equal(d.findings.find(x=>x.id===1).paper_title,'fresh');assert.equal(d.findings.length,2);assert.equal(d.mirror.source_total,100);assert.deepEqual(d.mirror.colleague_pages,[1]);
+});

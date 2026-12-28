@@ -1,6 +1,7 @@
 import {readFile,writeFile,mkdir,copyFile,appendFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
 const SOURCE='https://audit.science';
+const COLLEAGUE='https://jimoto-llm.org/mirror-audit.science';
 const PREVIOUS='https://auditsciencemirror.hisiragi.site/pages/data.json';
 const MAX_RECORDS=7500, PAGE_SIZE=20, MAX_BYTES=15_000_000;
 const recordKeys='id paper_id paper_title paper_doi journal_canonical venue_tier field_canonical year citations effective_verdict effective_severity issue_type category_canonical conclusion_impact impact_grade impact_score has_visual_proof is_retracted has_correction has_expression_of_concern is_on_pubpeer created_at'.split(' ');
@@ -109,6 +110,59 @@ export async function refresh(previous,{fetcher=fetch,now=new Date(),log=console
  log('Saved '+result.findings.length+' / '+total+' public metadata records; next page '+result.mirror.next_page);
  return result;
 }
+// The collaborator publishes a partial mirror with explicit freshness metadata. Read a small number
+// of pages in parallel per scheduled run, resuming missing pages, and never label archived data as live.
+export async function refreshColleague(previous,{fetcher=fetch,log=console.log}={}){
+ const snap=await jsonFetch(COLLEAGUE+'/snapshot',fetcher);
+ const stamp=date(snap.sections?.home?.timestamp)??date(snap.timestamp);
+ if(!stamp||!snap.data||!snap.data['stats.overview'])throw Error('Collaborator snapshot unavailable');
+ const state=snap.sections?.home?.state??snap.state??'unknown';
+ const oldStamp=date(previous.mirror?.colleague_snapshot_at);
+ const same=oldStamp===stamp;
+ const done=new Set(same&&Array.isArray(previous.mirror?.colleague_pages)?previous.mirror.colleague_pages.filter(n=>Number.isInteger(n)&&n>=1&&n<=150):[]);
+ const oldCursor=same?Math.max(1,n(previous.mirror?.colleague_next_page,1)):1;
+ let totalPages=same?Math.max(1,n(previous.mirror?.colleague_total_pages,42)):Math.max(1,Math.min(150,Math.ceil(n(snap.data['findings.list:default']?.total,0)/100)));
+ const todo=[];
+ for(let i=0;i<totalPages&&todo.length<3;i++){const page=(oldCursor-1+i)%totalPages+1;if(!done.has(page))todo.push(page)}
+ if(todo.length===0){log('Collaborator snapshot unchanged; all known pages checked');return null}
+ const out=await Promise.allSettled(todo.map(page=>jsonFetch(COLLEAGUE+'/rpc/findings.list?'+new URLSearchParams({page:String(page),page_size:'100'}),fetcher)));
+ const records=new Map(previous.findings.map(r=>[r.id,r]));
+ let touched=0;
+ function add(item){
+  if(!validId(item))return;
+  const rec=cleanRecord(item,stamp,'jimoto');const old=records.get(rec.id);
+  const olddate=Date.parse(old?.retrieved_at??'')||0;
+  // Owner CSV only has an index; supplement it but don't replace newer, more authoritative source records.
+  if(!old||old.data_origin==='provided'||Date.parse(stamp)>olddate||(!old.paper_title&&rec.paper_title)){
+   if(old&&olddate>Date.parse(stamp)&&old.data_origin!=='provided')records.set(rec.id,{...rec,...old,paper_title:old.paper_title??rec.paper_title});
+   else records.set(rec.id,{...old,...rec});touched++;
+  }
+ }
+ for(const item of snap.data['findings.list:default']?.items??[])add(item);
+ for(let i=0;i<todo.length;i++)if(out[i].status==='fulfilled'){
+  try{const d=checkList(out[i].value);const page=todo[i];if(Number(d.page)!==page||Number(d.page_size)!==100)throw Error('Unexpected page/size');totalPages=Math.max(1,Math.min(150,n(d.total_pages,totalPages)));for(const item of d.items)add(item);done.add(page);}
+  catch(e){log('Collaborator page '+todo[i]+': '+e.message)}
+ }else log('Collaborator page '+todo[i]+' unavailable: '+out[i].reason.message);
+ let cursor=todo[todo.length-1]%totalPages+1;
+ const overview=snap.data['stats.overview'];
+ const priorOverview=date(previous.mirror?.overview_updated_at)??previous.updated_at;
+ const sourceTotal=n(snap.data['findings.list:default']?.total,n(previous.mirror?.source_total));
+ const isNewer=Date.parse(stamp)>=Date.parse(priorOverview)&&Number.isFinite(overview.total_papers);
+ log('Collaborator pages '+done.size+'/'+totalPages+'; '+touched+' metadata records supplemented; capture '+stamp+' ('+state+')');
+ return {...previous,updated_at:Date.parse(stamp)>Date.parse(previous.updated_at)?stamp:previous.updated_at,overview:isNewer?pick(overview,overviewKeys):previous.overview,findings:[...records.values()].slice(0,MAX_RECORDS),mirror:{...previous.mirror,source_total:sourceTotal,colleague_snapshot_at:stamp,colleague_state:state,colleague_next_page:cursor,colleague_total_pages:totalPages,colleague_pages:[...done].sort((a,b)=>a-b),overview_updated_at:isNewer?stamp:priorOverview}};
+}
+export function mergeSnapshots(original,collaborator){
+ if(!original)return collaborator;
+ if(!collaborator)return original;
+ const records=new Map(original.findings.map(x=>[Number(x.id),x]));
+ for(const c of collaborator.findings){const old=records.get(Number(c.id));const a=Date.parse(old?.retrieved_at??'')||0,b=Date.parse(c.retrieved_at??'')||0;
+  if(!old||b>a||old.data_origin==='provided'&&c.data_origin!=='provided')records.set(Number(c.id),{...old,...c});
+ }
+ const o=Date.parse(original.mirror?.overview_updated_at??original.updated_at),c=Date.parse(collaborator.mirror?.overview_updated_at??collaborator.updated_at);
+ const newer=c>o?collaborator:original;
+ const findings=[...records.values()].sort((a,b)=>n(b.impact_score)-n(a.impact_score)||n(b.citations)-n(a.citations)||b.id-a.id).slice(0,MAX_RECORDS);
+ return {...original,updated_at:Date.parse(collaborator.updated_at)>Date.parse(original.updated_at)?collaborator.updated_at:original.updated_at,overview:newer.overview,findings,mirror:{...collaborator.mirror,...original.mirror,colleague_snapshot_at:collaborator.mirror?.colleague_snapshot_at,colleague_state:collaborator.mirror?.colleague_state,colleague_next_page:collaborator.mirror?.colleague_next_page,colleague_total_pages:collaborator.mirror?.colleague_total_pages,colleague_pages:collaborator.mirror?.colleague_pages,source_total:newer.mirror?.source_total,overview_updated_at:newer.mirror?.overview_updated_at}};
+}
 export async function buildPages(snapshot,out='site-build'){
  validSnapshot(snapshot);await mkdir(out+'/pages',{recursive:true});await mkdir(out+'/src',{recursive:true});
  for(const f of ['index.html','robots.txt','.nojekyll','pages/app.js','pages/static-data.js','src/worker.js','src/i18n.js','src/style.js'])await copyFile(f,out+'/'+f);
@@ -133,10 +187,13 @@ async function main(){
  }
  previous.findings=[...records.values()].sort((a,b)=>(Number(b.impact_score)||0)-(Number(a.impact_score)||0)||(Number(b.citations)||0)-(Number(a.citations)||0)||b.id-a.id).slice(0,MAX_RECORDS);
  console.log('Merged known metadata: '+previous.findings.length+' records; new seed/pool: '+seedChanged);
- let updated;
- try{updated=await refresh(previous)}catch(e){
-  if(!seedChanged)throw e;
-  console.log('Original unavailable; deploying merged collaborator, archived and owner-provided snapshot without marking live refresh. '+e.message);updated=previous;
+ const [original,colleague]=await Promise.allSettled([refresh(previous),refreshColleague(previous)]);
+ if(original.status==='rejected')console.log('Original '+original.reason.message);
+ if(colleague.status==='rejected')console.log('Collaborator '+colleague.reason.message);
+ let updated=mergeSnapshots(original.status==='fulfilled'?original.value:null,colleague.status==='fulfilled'?colleague.value:null);
+ if(!updated){
+  if(!seedChanged)throw Error('Both sources unavailable or unchanged; keep previous deployed site');
+  console.log('Deploying merged owner-provided and historical metadata without a live refresh.');updated=previous;
  }
  // Preserve explicitly supplied index entries when the detailed source doesn't include them in a given sweep.
  const after=new Map(updated.findings.map(r=>[r.id,r]));
