@@ -120,15 +120,24 @@ export async function refreshColleague(previous,{fetcher=fetch,log=console.log}=
  const state=snap.sections?.home?.state??snap.state??'unknown';
  const oldStamp=date(previous.mirror?.colleague_snapshot_at);
  const same=oldStamp===stamp;
- const done=new Set(same&&Array.isArray(previous.mirror?.colleague_pages)?previous.mirror.colleague_pages.filter(n=>Number.isInteger(n)&&n>=1&&n<=150):[]);
- const oldCursor=same?Math.max(1,n(previous.mirror?.colleague_next_page,1)):1;
- let totalPages=same?Math.max(1,n(previous.mirror?.colleague_total_pages,42)):Math.max(1,Math.min(150,Math.ceil(n(snap.data['findings.list:default']?.total,0)/100)));
+ // A collaborator capture may change between every scheduled run. Coverage spans captures;
+ // resetting on each timestamp prevents us from ever reaching older pages.
+ const pageCount=v=>Math.max(1,Math.min(150,Math.floor(n(v,1))));
+ const declaredTotal=n(snap.data['findings.list:default']?.total,0);
+ let totalPages=pageCount(declaredTotal>0?Math.ceil(declaredTotal/100):previous.mirror?.colleague_total_pages??42);
+ const done=new Set(Array.isArray(previous.mirror?.colleague_pages)?previous.mirror.colleague_pages.filter(p=>Number.isInteger(p)&&p>=1&&p<=totalPages):[]);
+ let oldCursor=(Math.max(1,Math.floor(n(previous.mirror?.colleague_next_page,1)))-1)%totalPages+1;
+ // Wait for a fresh capture after completing a pass; a failed page remains eligible on wrap.
+ if(done.size===totalPages){
+  if(same){log('Collaborator snapshot unchanged; all known pages checked');return null}
+  done.clear();oldCursor=1;
+ }
  const todo=[];
  for(let i=0;i<totalPages&&todo.length<3;i++){const page=(oldCursor-1+i)%totalPages+1;if(!done.has(page))todo.push(page)}
- if(todo.length===0){log('Collaborator snapshot unchanged; all known pages checked');return null}
  const out=await Promise.allSettled(todo.map(page=>jsonFetch(COLLEAGUE+'/rpc/findings.list?'+new URLSearchParams({page:String(page),page_size:'100'}),fetcher)));
  const records=new Map(previous.findings.map(r=>[r.id,r]));
- let touched=0;
+ const originalRecordCount=records.size;
+ const touched=new Set();
  function add(item){
   if(!validId(item))return;
   const rec=cleanRecord(item,stamp,'jimoto');const old=records.get(rec.id);
@@ -136,20 +145,22 @@ export async function refreshColleague(previous,{fetcher=fetch,log=console.log}=
   // Owner CSV only has an index; supplement it but don't replace newer, more authoritative source records.
   if(!old||old.data_origin==='provided'||Date.parse(stamp)>olddate||(!old.paper_title&&rec.paper_title)){
    if(old&&olddate>Date.parse(stamp)&&old.data_origin!=='provided')records.set(rec.id,{...rec,...old,paper_title:old.paper_title??rec.paper_title});
-   else records.set(rec.id,{...old,...rec});touched++;
+   else records.set(rec.id,{...old,...rec});touched.add(rec.id);
   }
  }
  for(const item of snap.data['findings.list:default']?.items??[])add(item);
  for(let i=0;i<todo.length;i++)if(out[i].status==='fulfilled'){
-  try{const d=checkList(out[i].value);const page=todo[i];if(Number(d.page)!==page||Number(d.page_size)!==100)throw Error('Unexpected page/size');totalPages=Math.max(1,Math.min(150,n(d.total_pages,totalPages)));for(const item of d.items)add(item);done.add(page);}
+  try{const d=checkList(out[i].value);const page=todo[i];if(Number(d.page)!==page||Number(d.page_size)!==100)throw Error('Unexpected page/size');totalPages=pageCount(d.total_pages||totalPages);for(const item of d.items)add(item);done.add(page);}
   catch(e){log('Collaborator page '+todo[i]+': '+e.message)}
  }else log('Collaborator page '+todo[i]+' unavailable: '+out[i].reason.message);
- let cursor=todo[todo.length-1]%totalPages+1;
+ for(const page of done)if(page>totalPages)done.delete(page);
+ const cursor=todo[todo.length-1]%totalPages+1;
  const overview=snap.data['stats.overview'];
  const priorOverview=date(previous.mirror?.overview_updated_at)??previous.updated_at;
  const sourceTotal=n(snap.data['findings.list:default']?.total,n(previous.mirror?.source_total));
  const isNewer=Date.parse(stamp)>=Date.parse(priorOverview)&&Number.isFinite(overview.total_papers);
- log('Collaborator pages '+done.size+'/'+totalPages+'; '+touched+' metadata records supplemented; capture '+stamp+' ('+state+')');
+ const added=records.size-originalRecordCount;
+ log('Collaborator rolling coverage '+done.size+'/'+totalPages+'; '+added+' new IDs, '+(touched.size-added)+' existing IDs supplemented; capture '+stamp+' ('+state+')');
  return {...previous,updated_at:Date.parse(stamp)>Date.parse(previous.updated_at)?stamp:previous.updated_at,overview:isNewer?pick(overview,overviewKeys):previous.overview,findings:[...records.values()].slice(0,MAX_RECORDS),mirror:{...previous.mirror,source_total:sourceTotal,colleague_snapshot_at:stamp,colleague_state:state,colleague_next_page:cursor,colleague_total_pages:totalPages,colleague_pages:[...done].sort((a,b)=>a-b),overview_updated_at:isNewer?stamp:priorOverview}};
 }
 export function mergeSnapshots(original,collaborator){
